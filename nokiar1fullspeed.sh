@@ -22,6 +22,7 @@ die() { echo "[nokiar1fullspeed] ERROR: $*" >&2; exit 1; }
 
 MODE=install
 WAIT_SECS=18
+SET_FWAG=1
 PASS_ARGS=""
 
 [ "${1:-}" = install ] && shift
@@ -30,6 +31,7 @@ while [ $# -gt 0 ]; do
     --check) MODE=check; PASS_ARGS="$PASS_ARGS --check"; shift ;;
     uninstall|--uninstall) MODE=uninstall; shift ;;
     --no-start) [ "$MODE" = install ] && MODE=nostart; PASS_ARGS="$PASS_ARGS --no-start"; shift ;;
+    --no-opid) SET_FWAG=0; shift ;;
     --lan-ports)
       [ $# -ge 2 ] && [ -n "$2" ] || die "--lan-ports requires a port list"
       case "$2" in *[!1-7\ ]*) die "invalid --lan-ports '$2'" ;; esac
@@ -44,8 +46,9 @@ done
 if [ "$MODE" = help ]; then
   cat <<'EOF'
 Usage: sh nokiar1fullspeed.sh [options]
-  (no args)          Run preflight, install IPA offload + disable EoGRE, wait, verify
-  --check            Read-only preflight + switch/EoGRE diagnostic check
+  (no args)          Run preflight, set OperatorID=FWAG, install IPA offload + disable EoGRE, wait, verify
+  --check            Read-only preflight + switch/EoGRE/OperatorID diagnostic check
+  --no-opid          Skip setting OperatorID to FWAG via ri_host
   --lan-ports "N"    Override RTL8367C switch LAN port(s) (default: R1="1", R3/R4/R7="1 2")
   --no-pump          Disable doorbell pump (R4 and R7 only)
   --pump             Enable doorbell pump
@@ -60,7 +63,16 @@ fi
 KV=$(uname -r)
 say "Kernel: $KV   Host: $(hostname 2>/dev/null || echo unknown)"
 
-# --- Pre-flight link & carrier state (read-only) ---
+get_opid() {
+  ri_host dump 2>/dev/null | awk -F: '/OperatorID/{gsub(/[[:space:]]/,"",$2); print $2; exit}'
+}
+
+# --- Pre-flight link, OperatorID & carrier state (read-only) ---
+if command -v ri_host >/dev/null 2>&1; then
+  opid_now=$(get_opid)
+  say "OperatorID = ${opid_now:-unknown}"
+fi
+
 if [ -x /usr/sbin/switch ]; then
   say "Switch port link state:"
   /usr/sbin/switch port dump 2>/dev/null | sed 's/^/  /' || true
@@ -6341,6 +6353,21 @@ say "Running preflight check..."
 eval "set -- $PASS_ARGS"
 /bin/sh "$STAGE" --check "$@"
 
+if [ "$SET_FWAG" = 1 ] && command -v ri_host >/dev/null 2>&1; then
+  cur_opid=$(get_opid)
+  if [ "$cur_opid" != "FWAG" ]; then
+    say "Setting OperatorID: ${cur_opid:-unknown} -> FWAG (ri_host set OperatorID FWAG)..."
+    if ri_host set OperatorID FWAG; then
+      new_opid=$(get_opid)
+      say "OperatorID set to ${new_opid:-FWAG} (a reboot may be required if changing from another OperatorID)"
+    else
+      say "WARNING: ri_host set OperatorID FWAG failed (continuing offload install)"
+    fi
+  else
+    say "OperatorID already FWAG"
+  fi
+fi
+
 say "Installing IPA offload + disabling EoGRE..."
 say "NOTE: If cfgmgr resets/reboots once when Tunnel.1.Enable flips to false, persistence is already armed and the ODU will come back up with offload enabled."
 /bin/sh "$STAGE" install "$@"
@@ -6366,6 +6393,10 @@ fi
 if [ -x /usr/sbin/switch ]; then
   p1_now=$(/usr/sbin/switch port dump 2>/dev/null | awk '$1 == "1" {print $2, $3, $4; exit}')
   say "Switch Port 1: ${p1_now:-unknown}"
+fi
+
+if command -v ri_host >/dev/null 2>&1; then
+  say "OperatorID: $(get_opid || echo unknown)"
 fi
 
 if command -v cfgcli >/dev/null 2>&1; then

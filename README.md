@@ -14,6 +14,7 @@ Stock firmware bridges `eth0` onto `br_gre` (`gretap2`) and expects VLAN `1999`.
 
 `nokiar1fullspeed.sh` automates the full fix in one run:
 - Pre-checks switch port link speed (warns if stuck at `100M` instead of `1000M Full`).
+- Sets `OperatorID` to `FWAG` via `ri_host set OperatorID FWAG` (unless `--no-opid` is passed).
 - Runs the embedded `Nokia-Fastmile-IPA` (`0cb3ee4`) preflight and installer:
   - Disables `InternetGatewayDevice.X_ALU-COM_GRE.Tunnel.1.Enable` (`false`) and brings down `gretap2` (automatically restored on `offload.sh off` or `uninstall`).
   - Configures RTL8367C switch registers for untagged LAN access and isolates `eth0` in `bridge0` alongside `eth0.1999`.
@@ -74,7 +75,8 @@ curl -fsSL https://raw.githubusercontent.com/dexdigi-tech/Nokia-FastMile-AOD311N
 ### Other Options
 
 ```sh
-sh /tmp/nokiar1fullspeed.sh --check            # Read-only preflight + switch/EoGRE diagnostic check
+sh /tmp/nokiar1fullspeed.sh --check            # Read-only preflight + switch/EoGRE/OperatorID check
+sh /tmp/nokiar1fullspeed.sh --no-opid          # Skip setting OperatorID to FWAG
 sh /tmp/nokiar1fullspeed.sh --lan-ports "1 2"  # Override switch LAN ports
 sh /tmp/nokiar1fullspeed.sh uninstall          # Revert offload and restore carrier EoGRE
 ```
