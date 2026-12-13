@@ -38,7 +38,13 @@ Inherited from `Nokia-Fastmile-IPA` (`0cb3ee4`):
 
 ## Prerequisites
 
-1. **Root SSH access** to the ODU (for example on port `2226` over VLAN `1999` or via your existing router/switch setup).
+1. **Key-based root SSH access (no password login):**
+   - **Important:** SSH password authentication is disabled on this ODU (`PasswordAuthentication no`) — **SSH only works using an SSH key pair** (both on the initial `2226` daemon and on persistent rescue SSH `:2227`). Logging in with a password will be rejected.
+   - If you don't already have an SSH key on your PC/WSL, generate one first:
+     ```sh
+     ssh-keygen -t ed25519 -f ~/.ssh/nokia_odu
+     ```
+   - Ensure your `.pub` key is authorized on the ODU before connecting (on port `2226`, connect with `ssh -p 2226 -i ~/.ssh/<your_key> root@192.168.0.1`).
 2. **Gigabit Ethernet chain:** Make sure your PoE injector, Ethernet cables, and router WAN port all support **1000M Full** (many passive 4-wire 100M PoE injectors cap Ethernet at ~94 Mbps).
 3. **Single untagged WAN interface on your router (e.g., OpenWrt):** Once installed, connect your router WAN directly to `eth1` (untagged DHCP) and **disable/remove `eth1.1999`**. Keeping both `eth1` and `eth1.1999` active with the same MAC causes IPACM to leave one IP on the CPU path.
 
@@ -55,21 +61,21 @@ curl -fsSLO https://raw.githubusercontent.com/dexdigi-tech/Nokia-FastMile-AOD311
 ### Option A: Run Directly Over SSH From Your PC / WSL (Recommended)
 
 ```sh
-ssh -p 2226 root@192.168.0.1 'sh -s' < nokiar1fullspeed.sh
+ssh -p 2226 -i ~/.ssh/<your_key> root@192.168.0.1 'sh -s' < nokiar1fullspeed.sh
 ```
 
 To also add a specific SSH public key for persistent port `2227` access (recommended if `/home/root/.ssh/authorized_keys` isn't already populated):
 
 ```sh
-PUBKEY=$(cat ~/.ssh/id_ed25519.pub)
-ssh -p 2226 root@192.168.0.1 "sh -s -- --ssh-key '$PUBKEY'" < nokiar1fullspeed.sh
+PUBKEY=$(cat ~/.ssh/<your_key>.pub)
+ssh -p 2226 -i ~/.ssh/<your_key> root@192.168.0.1 "sh -s -- --ssh-key '$PUBKEY'" < nokiar1fullspeed.sh
 ```
 
 ### Option B: Copy to `/tmp/` and Run Inside the ODU Shell
 
 ```sh
-scp -P 2226 nokiar1fullspeed.sh root@192.168.0.1:/tmp/
-ssh -p 2226 root@192.168.0.1
+scp -P 2226 -i ~/.ssh/<your_key> nokiar1fullspeed.sh root@192.168.0.1:/tmp/
+ssh -p 2226 -i ~/.ssh/<your_key> root@192.168.0.1
 sh /tmp/nokiar1fullspeed.sh
 ```
 
@@ -88,15 +94,15 @@ sh /tmp/nokiar1fullspeed.sh --lan-ports "1 2"  # Override switch LAN ports
 sh /tmp/nokiar1fullspeed.sh uninstall          # Revert offload and restore carrier EoGRE
 ```
 
-> **First-run note:** When `X_ALU-COM_GRE.Tunnel.1.Enable` flips from `true` to `false`, the ODU's `cfgmgr` may restart services or reboot once and drop your current SSH session. Boot persistence is installed *before* that step, so the unit will come back online with untagged DHCP, EoGRE disabled, IPA offload active, and persistent SSH on port `2227` (if an authorized key was present).
+> **First-run note:** When `X_ALU-COM_GRE.Tunnel.1.Enable` flips from `true` to `false`, the ODU's `cfgmgr` may restart services or reboot once and drop your current SSH session. Boot persistence is installed *before* that step, so the unit will come back online with untagged DHCP, EoGRE disabled, IPA offload active, and key-only persistent SSH on port `2227` (if an authorized key was present).
 
 ---
 
 ## Verify It Worked
 
-1. **Check status & EoGRE:**
+1. **Check status & EoGRE (connect using your SSH private key):**
    ```sh
-   ssh -p 2227 root@192.168.0.1
+   ssh -p 2227 -i ~/.ssh/<your_key> root@192.168.0.1
    sh /systemrw/offload/offload.sh status
    ```
    Look for:
