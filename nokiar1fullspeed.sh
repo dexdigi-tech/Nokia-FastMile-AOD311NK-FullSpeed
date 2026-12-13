@@ -1,20 +1,18 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
-# nokiar1fullspeed.sh - All-in-one untagged LAN, EoGRE disable, IPA HW offload & persistent SSH setup
+# nokiar1fullspeed.sh - All-in-one untagged LAN, EoGRE disable & IPA HW offload setup
 # for Airtel/Nokia FastMile 5G ODU (AOD311NK: R1 5.4.265, R3 5.4.268, R4 5.4.281, R7 5.4.289).
 #
 # Credits: Built on the verified Nokia-Fastmile-IPA installer (commit 0cb3ee4) by DeX:
 #   https://github.com/dexapro-on-lexapro/Nokia-Fastmile-IPA
 #
 # Usage on the ODU (after SSH login):
-#   sh /tmp/nokiar1fullspeed.sh                     # preflight + install + persist active SSH key (:2227)
-#   sh /tmp/nokiar1fullspeed.sh --ssh-key "ssh-..." # add a custom SSH public key for :2227
-#   sh /tmp/nokiar1fullspeed.sh --no-rescue-sshd    # skip persistent SSH :2227
-#   sh /tmp/nokiar1fullspeed.sh --check             # read-only preflight + switch/EoGRE/SSH check
+#   sh /tmp/nokiar1fullspeed.sh                     # preflight + install + wait + verify
+#   sh /tmp/nokiar1fullspeed.sh --check             # read-only preflight + switch/EoGRE diagnostics
 #   sh /tmp/nokiar1fullspeed.sh uninstall           # revert offload and restore carrier EoGRE
 #
 # Or directly from your PC/WSL over SSH:
-#   ssh root@192.168.0.1 'sh -s' < nokiar1fullspeed.sh
+#   ssh -p 2226 -i ~/.ssh/<key> root@192.168.0.1 'sh -s' < nokiar1fullspeed.sh
 
 run_all() {
 set -e
@@ -24,8 +22,6 @@ die() { echo "[nokiar1fullspeed] ERROR: $*" >&2; exit 1; }
 
 MODE=install
 WAIT_SECS=18
-WANT_RESCUE=1
-EXTRA_PUBKEY=""
 PASS_ARGS=""
 
 [ "${1:-}" = install ] && shift
@@ -34,11 +30,6 @@ while [ $# -gt 0 ]; do
     --check) MODE=check; PASS_ARGS="$PASS_ARGS --check"; shift ;;
     uninstall|--uninstall) MODE=uninstall; shift ;;
     --no-start) [ "$MODE" = install ] && MODE=nostart; PASS_ARGS="$PASS_ARGS --no-start"; shift ;;
-    --rescue-sshd) WANT_RESCUE=1; shift ;;
-    --no-rescue-sshd) WANT_RESCUE=0; shift ;;
-    --ssh-key)
-      [ $# -ge 2 ] && [ -n "$2" ] || die "--ssh-key requires a public key string"
-      EXTRA_PUBKEY="$2"; shift 2 ;;
     --lan-ports)
       [ $# -ge 2 ] && [ -n "$2" ] || die "--lan-ports requires a port list"
       case "$2" in *[!1-7\ ]*) die "invalid --lan-ports '$2'" ;; esac
@@ -53,11 +44,11 @@ done
 if [ "$MODE" = help ]; then
   cat <<'EOF'
 Usage: sh nokiar1fullspeed.sh [options]
-  (no args)          Preflight + install IPA offload + disable EoGRE + persistent SSH (:2227)
-  --check            Read-only preflight + switch/EoGRE/SSH diagnostic check
-  --no-rescue-sshd   Do not enable persistent key-only SSH on port 2227
-  --ssh-key "KEY"    Append an SSH public key to /configs/ssh/authorized_keys
+  (no args)          Run preflight, install IPA offload + disable EoGRE, wait, verify
+  --check            Read-only preflight + switch/EoGRE diagnostic check
   --lan-ports "N"    Override RTL8367C switch LAN port(s) (default: R1="1", R3/R4/R7="1 2")
+  --no-pump          Disable doorbell pump (R4 and R7 only)
+  --pump             Enable doorbell pump
   --no-start         Stage files without starting offload yet
   uninstall          Uninstall offload and restore carrier EoGRE setting
 EOF
@@ -69,7 +60,7 @@ fi
 KV=$(uname -r)
 say "Kernel: $KV   Host: $(hostname 2>/dev/null || echo unknown)"
 
-# --- Pre-flight link, carrier, & SSH key state (read-only) ---
+# --- Pre-flight link & carrier state (read-only) ---
 if [ -x /usr/sbin/switch ]; then
   say "Switch port link state:"
   /usr/sbin/switch port dump 2>/dev/null | sed 's/^/  /' || true
@@ -83,66 +74,6 @@ if command -v cfgcli >/dev/null 2>&1; then
   gre_state=$(timeout 5 cfgcli -g InternetGatewayDevice.X_ALU-COM_GRE.Tunnel.1.Enable 2>/dev/null | awk -F= '{gsub(/[[:space:]]/,"",$NF); print $NF; exit}')
   say "Carrier EoGRE Tunnel.1.Enable = ${gre_state:-unknown}"
 fi
-
-if [ "$MODE" = check ]; then
-  if [ -s /configs/ssh/authorized_keys ] || [ -s /configs/cert/authorized_key.root ]; then
-    say "Persistent SSH key: present"
-  elif [ -s /home/root/.ssh/authorized_keys ]; then
-    say "Persistent SSH key: volatile key in /home/root/.ssh/authorized_keys (will be persisted on install)"
-  else
-    say "Persistent SSH key: none found (pass --ssh-key \"ssh-...\" on install to enable :2227)"
-  fi
-fi
-
-# --- Provision persistent SSH directory, host keys, and authorized_keys (install modes only) ---
-HAS_PERSIST_KEY=0
-provision_persistent_ssh() {
-  local ak=/configs/ssh/authorized_keys
-  local added=0 k
-  mkdir -p /configs/ssh /home/root/.ssh
-  chmod 700 /configs/ssh /home/root/.ssh
-
-  for k in ssh_host_ed25519_key ssh_host_rsa_key; do
-    if [ ! -f "/configs/ssh/$k" ] && [ -f "/etc/ssh/$k" ]; then
-      cp -p "/etc/ssh/$k" "/configs/ssh/$k"
-      [ -f "/etc/ssh/$k.pub" ] && cp -p "/etc/ssh/$k.pub" "/configs/ssh/$k.pub"
-      chmod 600 "/configs/ssh/$k"
-    fi
-  done
-  if [ ! -f /configs/ssh/ssh_host_ed25519_key ] && [ ! -f /configs/ssh/ssh_host_rsa_key ]; then
-    if command -v ssh-keygen >/dev/null 2>&1; then
-      ssh-keygen -q -t ed25519 -N '' -f /configs/ssh/ssh_host_ed25519_key
-    fi
-  fi
-
-  touch "$ak"
-  chmod 600 "$ak"
-
-  for src in /home/root/.ssh/authorized_keys /configs/cert/authorized_key.root; do
-    [ -s "$src" ] || continue
-    while IFS= read -r line; do
-      case "$line" in ssh-*|ecdsa-*)
-        grep -qxF "$line" "$ak" 2>/dev/null || { printf '%s\n' "$line" >> "$ak"; added=$((added + 1)); }
-      ;; esac
-    done < "$src"
-  done
-
-  if [ -n "$EXTRA_PUBKEY" ]; then
-    grep -qxF "$EXTRA_PUBKEY" "$ak" 2>/dev/null || { printf '%s\n' "$EXTRA_PUBKEY" >> "$ak"; added=$((added + 1)); }
-  fi
-
-  if [ -s "$ak" ]; then
-    cp "$ak" /home/root/.ssh/authorized_keys
-    chmod 600 /home/root/.ssh/authorized_keys
-    HAS_PERSIST_KEY=1
-    sync
-    say "Persistent SSH keys ready in $ak (+$added added; $(wc -l < "$ak" 2>/dev/null || echo 0) total)"
-  else
-    rm -f "$ak"
-    say "NOTE: No SSH public key found in /home/root/.ssh/authorized_keys or --ssh-key; skipping persistent :2227 SSH."
-    say "      To enable it, re-run with: --ssh-key \"\$(cat ~/.ssh/id_ed25519.pub)\""
-  fi
-}
 
 # --- Extract embedded verified Nokia-Fastmile-IPA (0cb3ee4) installer ---
 STAGE=$(mktemp /tmp/.nokiar1-inst.XXXXXX) || die "could not create temp file in /tmp"
@@ -6406,21 +6337,12 @@ if [ "$MODE" = uninstall ]; then
   exit 0
 fi
 
-if [ "$WANT_RESCUE" = 1 ]; then
-  provision_persistent_ssh
-  if [ "$HAS_PERSIST_KEY" = 1 ]; then
-    PASS_ARGS="$PASS_ARGS --rescue-sshd"
-  else
-    WANT_RESCUE=0
-  fi
-fi
-
 say "Running preflight check..."
 eval "set -- $PASS_ARGS"
 /bin/sh "$STAGE" --check "$@"
 
 say "Installing IPA offload + disabling EoGRE..."
-say "NOTE: If cfgmgr resets/reboots once when Tunnel.1.Enable flips to false, persistence is already armed and the ODU will come back up with offload enabled${WANT_RESCUE:+ and SSH on :2227}."
+say "NOTE: If cfgmgr resets/reboots once when Tunnel.1.Enable flips to false, persistence is already armed and the ODU will come back up with offload enabled."
 /bin/sh "$STAGE" install "$@"
 
 [ "$MODE" = install ] || exit 0
@@ -6431,14 +6353,6 @@ sleep "$WAIT_SECS"
 say "=== Post-Install Verification ==="
 if [ -r /systemrw/offload/offload.sh ]; then
   /bin/sh /systemrw/offload/offload.sh status || true
-fi
-
-if [ "$WANT_RESCUE" = 1 ]; then
-  if netstat -tln 2>/dev/null | grep -q ':2227 '; then
-    say "Persistent rescue SSH listening on port 2227 (connect: ssh -p 2227 root@192.168.0.1)"
-  else
-    say "Rescue SSH (:2227) will start after daemon settle/boot"
-  fi
 fi
 
 if command -v ip >/dev/null 2>&1; then
