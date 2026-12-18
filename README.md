@@ -11,8 +11,26 @@ Self-contained scripts for the **Airtel / Nokia FastMile 5G ODU (`AOD311NK`)** t
 
 | Version | File | Status | Summary |
 | --- | --- | --- | --- |
-| **v2.0** | **`nokiar1fullspeed_v2.sh`** | **Recommended** | Pure offload + dual-LAN (`1 2`) DHCP, duplicate-`MASQUERADE` fix (`nf_nat_core.c:614`), reduced-CPU switch polling, R7/boot fixes, zero `sshd`/account changes |
-| **v1.0** | `nokiar1fullspeed.sh` | Legacy (kept) | Original `0cb3ee4` wrapper + sets `OperatorID=FWAG` via `ri_host` (`R1` defaults to port `1` only) |
+| **v2.1 (R7)** | **`nokiar1fullspeed_v2.1.sh`** | **Recommended** | Everything in v2.0 **plus** automatic R7 "Valid SIM, No Network" PLMN/Operator-Lock fix, `--apn` option, and SIM/lock/band preflight diagnostics |
+| **v2.0** | [`nokiar1fullspeed_v2.sh`](nokiar1fullspeed_v2.sh) | Previous | Pure offload + dual-LAN (`1 2`) DHCP, duplicate-`MASQUERADE` fix (`nf_nat_core.c:614`), reduced-CPU switch polling, R7/boot fixes, zero `sshd`/account changes |
+| **v1.0** | [`nokiar1fullspeed.sh`](nokiar1fullspeed.sh) | Legacy (kept) | Original `0cb3ee4` wrapper + sets `OperatorID=FWAG` via `ri_host` (`R1` defaults to port `1` only) |
+
+---
+
+## What's Fixed & Changed in Version 2.1 (R7) (`nokiar1fullspeed_v2.1.sh`)
+
+1. **R7 "Valid SIM, No Network" PLMN / Operator-Lock Fix:**
+   - Even after setting `OperatorID` to `FWAG`, R7 units converted from `BATL` can still block non-Bharti SIMs (like Jio `405/872`) with `plmn_lock_check: get_sim_opid failed,plmn locked` and `ApplyInitConfig:FlightMode=0 or PlmnLock=1, skip attach`.
+   - `v2.1` automatically removes `/configs/flag_operatorlock` and sets these TR-098 lock flags to `false` with `cfgcli --save-flash-now` + `sync` (when present and `true`):
+     - `InternetGatewayDevice.WANDevice.2.X_ALU-COM_Cellular.Interface.1.X_ALU-COM_OperatorLock`
+     - `InternetGatewayDevice.X_ALU-COM_ModemDeviceInfo.PLMNLockDisableAttach`
+     - `InternetGatewayDevice.X_ALU-COM_ModemDeviceInfo.X_ALU-COM_BlockingTrafficByOperatorLock`
+   - Because `libcellularmgr.so` defers `PLMNLockDisableAttach` changes until startup (`new PLMNLockDisableAttach will take effect after reboot`), `v2.1` notifies you to reboot once whenever `PLMNLockDisableAttach` is cleared.
+   - Added `--no-sim-unlock` if you want to skip clearing the lock flags.
+2. **Optional `--apn <NAME>` Configuration:**
+   - Sets both `AccessPoint.1.APN` and `AccessPoint.1.X_ALU-COM_DNN` cleanly and saves to flash (e.g., `--apn jionet` for Jio, avoiding stale `airtelgprs.com` APNs or invalid APN strings).
+3. **Expanded Cellular / SIM / Lock Preflight Diagnostics:**
+   - `--check` (and install preflight) now reports `readsim` SIM info, active PLMN/Operator-lock flags, `APN` / `DNN` / `PreferredAccessTechnology` / `EnabledBandList5GSA`, `CellularMgr.0` `PlmnLock=1` / `Nr5g reject` entries, and warns if a Jio SIM is paired with `airtelgprs.com` or missing `n28` in `X_ALU-COM_EnabledBandList5GSA` (`n1,n3,n40,n78` default).
 
 ---
 
@@ -33,7 +51,7 @@ Self-contained scripts for the **Airtel / Nokia FastMile 5G ODU (`AOD311NK`)** t
 
 ---
 
-## Supported Firmware Revisions (`v2.0`)
+## Supported Firmware Revisions (`v2.0` / `v2.1`)
 
 | Revision | Kernel | Default Switch LAN Ports | Pump | Boot Hook |
 | --- | --- | --- | --- | --- |
@@ -52,27 +70,36 @@ Self-contained scripts for the **Airtel / Nokia FastMile 5G ODU (`AOD311NK`)** t
 
 ---
 
-## Usage (Version 2.0)
+## Usage (Version 2.1 — R7 Fix)
 
-Copy `nokiar1fullspeed_v2.sh` to `/tmp/` on the ODU (or pipe it over your own SSH session) and run:
+Copy `nokiar1fullspeed_v2.1.sh` to `/tmp/` on the ODU (or pipe it over your own SSH session) and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/dexdigi-tech/Nokia-FastMile-AOD311NK-FullSpeed/main/nokiar1fullspeed_v2.sh -o /tmp/nokiar1fullspeed_v2.sh && sh /tmp/nokiar1fullspeed_v2.sh
+curl -fsSL https://raw.githubusercontent.com/dexdigi-tech/Nokia-FastMile-AOD311NK-FullSpeed/main/nokiar1fullspeed_v2.1.sh -o /tmp/nokiar1fullspeed_v2.1.sh && sh /tmp/nokiar1fullspeed_v2.1.sh
+```
+
+Or if you also want to set the APN (for example, Jio `jionet`) in the same run:
+
+```sh
+sh /tmp/nokiar1fullspeed_v2.1.sh --apn jionet
 ```
 
 Other options:
 
 ```sh
-sh /tmp/nokiar1fullspeed_v2.sh --check            # Read-only preflight + switch/EoGRE diagnostic check
-sh /tmp/nokiar1fullspeed_v2.sh --lan-ports "1 2"  # Override RTL8367C switch LAN ports (default: "1 2")
-sh /tmp/nokiar1fullspeed_v2.sh --no-pump          # Disable doorbell pump (R4 and R7 only)
-sh /tmp/nokiar1fullspeed_v2.sh --no-start         # Stage files + boot persistence without starting offload yet
-sh /tmp/nokiar1fullspeed_v2.sh uninstall          # Revert offload, switch registers, and restore carrier EoGRE
+sh /tmp/nokiar1fullspeed_v2.1.sh --check            # Read-only preflight + switch/EoGRE/SIM-lock diagnostic check
+sh /tmp/nokiar1fullspeed_v2.1.sh --no-sim-unlock    # Keep existing R7 PLMN/Operator-lock flags untouched
+sh /tmp/nokiar1fullspeed_v2.1.sh --lan-ports "1 2"  # Override RTL8367C switch LAN ports (default: "1 2")
+sh /tmp/nokiar1fullspeed_v2.1.sh --no-pump          # Disable doorbell pump (R4 and R7 only)
+sh /tmp/nokiar1fullspeed_v2.1.sh --no-start         # Stage files + boot persistence without starting offload yet
+sh /tmp/nokiar1fullspeed_v2.1.sh uninstall          # Revert offload, switch registers, and restore carrier EoGRE
 ```
 
-> **First-run note:** When `X_ALU-COM_GRE.Tunnel.1.Enable` flips from `true` to `false`, the ODU's `cfgmgr` may restart services or reboot once. Boot persistence is installed *before* that step, so the unit comes back up with untagged DHCP on both LAN ports, EoGRE disabled, and IPA hardware offload active.
+> **First-run / R7 reboot note:**
+> - When `X_ALU-COM_GRE.Tunnel.1.Enable` flips from `true` to `false`, the ODU's `cfgmgr` may restart services or reboot once.
+> - On **R7** units where `PLMNLockDisableAttach` was `true`, reboot once after the script finishes so `CellularMgr` applies `PLMNLockDisableAttach=false` and attaches to the SIM network.
 
-*(Legacy v1.0 [`nokiar1fullspeed.sh`](nokiar1fullspeed.sh) remains in the repository for anyone still using the original `0cb3ee4` + `OperatorID FWAG` setup.)*
+*(Previous [`nokiar1fullspeed_v2.sh`](nokiar1fullspeed_v2.sh) v2.0 and legacy [`nokiar1fullspeed.sh`](nokiar1fullspeed.sh) v1.0 remain in the repository.)*
 
 ---
 
